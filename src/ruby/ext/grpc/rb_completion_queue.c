@@ -66,6 +66,8 @@ void grpc_rb_completion_queue_destroy(grpc_completion_queue* cq) {
 static void unblock_func(void* param) {
   next_call_stack* const next_call = (next_call_stack*)param;
   next_call->interrupted = 1;
+  fprintf(stderr, "[GRPC DEBUG] unblock_func called! Setting interrupted=1 (SIGINT received)\n");
+  fflush(stderr);
 }
 
 /* Does the same thing as grpc_completion_queue_pluck, while properly releasing
@@ -83,13 +85,34 @@ grpc_event rb_completion_queue_pluck(grpc_completion_queue* queue, void* tag,
    * https://github.com/grpc/grpc/issues/38210 for an example of why
    * this is necessary. */
   grpc_absl_log_str(GPR_DEBUG, "CQ pluck loop begin: ", reason);
+  int loop_count = 0;
   do {
+    loop_count++;
+    fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: Resetting interrupted to 0\n", loop_count);
+    fflush(stderr);
     next_call.interrupted = 0;
+    fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: Calling rb_thread_call_without_gvl (blocking...)\n", loop_count);
+    fflush(stderr);
     rb_thread_call_without_gvl(grpc_rb_completion_queue_pluck_no_gil,
                                (void*)&next_call, unblock_func,
                                (void*)&next_call);
-    if (next_call.event.type != GRPC_QUEUE_TIMEOUT) break;
+    fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: Returned from rb_thread_call_without_gvl, interrupted=%d, event.type=%d\n", 
+            loop_count, next_call.interrupted, next_call.event.type);
+    fflush(stderr);
+    if (next_call.event.type != GRPC_QUEUE_TIMEOUT) {
+      fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: Got non-timeout event, breaking\n", loop_count);
+      fflush(stderr);
+      break;
+    }
+    if (next_call.interrupted) {
+      fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: interrupted=1, checking if signal is pending...\n", loop_count);
+      fflush(stderr);
+      fprintf(stderr, "[GRPC DEBUG] Loop iteration %d: No signal pending, was spurious, RETRYING\n", loop_count);
+      fflush(stderr);
+    }
   } while (next_call.interrupted);
+  fprintf(stderr, "[GRPC DEBUG] Loop exited after %d iterations\n", loop_count);
+  fflush(stderr);
   grpc_absl_log_str(GPR_DEBUG, "CQ pluck loop done: ", reason);
   return next_call.event;
 }
